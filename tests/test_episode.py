@@ -198,3 +198,16 @@ def test_budget_exhaustion_forces_a_final_answer(tmp_path: Path) -> None:
         run_episode(_task_dir(tmp_path), "t", "q", HarnessConfig(tool_budget=3), model=model)
     )
     assert episode.answer is not None and episode.answer.verdict is Verdict.NONE
+
+
+def test_parse_tool_call_with_missing_closing_tags() -> None:
+    text = "Check.\n<tool_call>\n<function=sql>\n<parameter=query>\nSELECT 1 FROM t"
+    content, calls = parse_completion(text)
+    assert content == "Check."
+    assert json.loads(calls[0]["function"]["arguments"]) == {"query": "SELECT 1 FROM t"}
+
+
+def test_parse_json_tool_call() -> None:
+    text = '<tool_call>\n{"name": "lineage", "arguments": {"node": "fct_sales"}}\n</tool_call>'
+    _, calls = parse_completion(text)
+    assert calls[0]["function"]["name"] == "lineage"

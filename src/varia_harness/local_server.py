@@ -14,9 +14,11 @@ import time
 import uuid
 from typing import Any
 
-TOOL_CALL = re.compile(r"<tool_call>\s*<function=([^>\s]+)>(.*?)</function>\s*</tool_call>", re.S)
-PARAMETER = re.compile(r"<parameter=([^>\s]+)>\n?(.*?)\n?</parameter>", re.S)
-JSON_TOOL_CALL = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
+FUNCTION = re.compile(r"<function=([^>\s]+)>")
+PARAMETER = re.compile(
+    r"<parameter=([^>\s]+)>\n?(.*?)(?=\n?</parameter>|<parameter=|</function>|</tool_call>|$)",
+    re.S,
+)
 
 
 def _coerce(value: str) -> Any:
@@ -27,18 +29,25 @@ def _coerce(value: str) -> Any:
 
 
 def parse_completion(text: str) -> tuple[str, list[dict[str, Any]]]:
-    """Split a completion into free text and OpenAI-style tool calls (XML or JSON format)."""
+    """Split a completion into free text and OpenAI-style tool calls.
+
+    Accepts Qwen3.5's XML format, tolerating missing closing tags (small models often drop them),
+    and the JSON ``<tool_call>{...}</tool_call>`` format of Qwen3.
+    """
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+    head, *blocks = text.split("<tool_call>")
     calls: list[dict[str, Any]] = []
-    for name, body in TOOL_CALL.findall(text):
-        args = {k: _coerce(v.strip()) for k, v in PARAMETER.findall(body)}
-        calls.append({"name": name, "arguments": args})
-    if not calls:
-        for raw in JSON_TOOL_CALL.findall(text):
-            parsed = _coerce(raw)
-            if isinstance(parsed, dict) and "name" in parsed:
-                calls.append({"name": parsed["name"], "arguments": parsed.get("arguments", {})})
-    content = TOOL_CALL.sub("", JSON_TOOL_CALL.sub("", text)).strip()
+    for block in blocks:
+        block = block.split("</tool_call>")[0]
+        function = FUNCTION.search(block)
+        if function:
+            args = {k: _coerce(v.strip()) for k, v in PARAMETER.findall(block)}
+            calls.append({"name": function.group(1), "arguments": args})
+            continue
+        parsed = _coerce(block.strip())
+        if isinstance(parsed, dict) and "name" in parsed:
+            calls.append({"name": parsed["name"], "arguments": parsed.get("arguments", {})})
+    content = head.strip() if blocks else text
     tool_calls = [
         {
             "id": f"call_{uuid.uuid4().hex[:12]}",
