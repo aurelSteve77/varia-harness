@@ -5,14 +5,16 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AnyMessage, HumanMessage
 from varia_common.episode import Episode, TrajectorySource, Turn
 from varia_common.scoring import compute_reward
 from varia_common.task import GoldAnswer
 
 from varia_harness import HARNESS_NAME
-from varia_harness.agent import build_agent
+from varia_harness.agent import FORCE_SUBMIT, build_agent, build_model
 from varia_harness.config import HarnessConfig
 from varia_harness.tools.context import TaskContext
 from varia_harness.tools.langchain_tools import build_tools
@@ -28,24 +30,29 @@ async def run_episode(
     model: BaseChatModel | None = None,
 ) -> Episode:
     ctx = TaskContext.from_task_dir(task_dir, config)
-    agent = build_agent(config, build_tools(ctx), model=model)
+    chat = model or build_model(config)
+    tools = build_tools(ctx)
+    agent = build_agent(config, tools, model=chat)
     episode_id = uuid.uuid4().hex
     started = datetime.now(UTC)
     error: str | None = None
-    messages = []
+    messages: list[AnyMessage] = []
     try:
-        result = await agent.ainvoke(
+        # Stream the state so that the messages survive a recursion-limit stop.
+        async for state in agent.astream(
             {"messages": [("user", question)]},
             config={
                 "recursion_limit": 2 * config.tool_budget + 6,
                 "metadata": {"episode": episode_id},
             },
-        )
-        messages = result["messages"]
+            stream_mode="values",
+        ):
+            messages = list(state["messages"])
     except Exception as exc:  # recursion limit, server errors...
         error = f"{type(exc).__name__}: {exc}"
-    finally:
-        ctx.close()
+    if ctx.answer is None and messages:
+        messages += await _force_submit(chat, tools, messages)
+    ctx.close()
 
     turns: list[Turn] = []
     calls = iter(ctx.calls)
@@ -83,3 +90,20 @@ async def run_episode(
             format_error=ctx.answer is None,
         )
     return episode
+
+
+async def _force_submit(
+    chat: BaseChatModel, tools: list[Any], messages: list[AnyMessage]
+) -> list[AnyMessage]:
+    """Last chance: ask for the answer with only the submit tool available."""
+    submit = next(t for t in tools if t.name == "submit")
+    prompt = [*messages, HumanMessage(FORCE_SUBMIT)]
+    try:
+        reply = await chat.bind_tools([submit]).ainvoke(prompt)
+    except Exception:
+        return []
+    for call in getattr(reply, "tool_calls", []) or []:
+        if call["name"] == "submit":
+            await submit.ainvoke(call["args"])
+            break
+    return [reply]

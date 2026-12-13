@@ -11,6 +11,7 @@ from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from pydantic import Field
 from varia_common.graphs import (
     Column,
     DriverGraph,
@@ -35,14 +36,19 @@ class ScriptedModel(BaseChatModel):
     """Replays a fixed list of tool calls, one per turn."""
 
     script: list[list[dict[str, Any]]]
-    step: int = 0
+    counter: list[int] = Field(default_factory=lambda: [0])
+    """Shared by the copies that bind_tools returns."""
+    final: list[dict[str, Any]] | None = None
+    """Returned when only the submit tool is bound (forced final answer)."""
+    submit_only: bool = False
 
     @property
     def _llm_type(self) -> str:
         return "scripted"
 
     def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> ScriptedModel:
-        return self
+        names = [getattr(t, "name", None) for t in tools]
+        return self.model_copy(update={"submit_only": names == ["submit"]})
 
     def _generate(
         self,
@@ -51,12 +57,15 @@ class ScriptedModel(BaseChatModel):
         run_manager: CallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> ChatResult:
-        calls = self.script[min(self.step, len(self.script) - 1)]
-        self.step += 1
+        if self.submit_only and self.final is not None:
+            calls = self.final
+        else:
+            calls = self.script[min(self.counter[0], len(self.script) - 1)]
+            self.counter[0] += 1
         message = AIMessage(
             content="",
             tool_calls=[
-                {"name": c["name"], "args": c["args"], "id": f"c{self.step}-{i}"}
+                {"name": c["name"], "args": c["args"], "id": f"c{self.counter[0]}-{i}"}
                 for i, c in enumerate(calls)
             ],
         )
@@ -104,11 +113,12 @@ def test_scripted_episode_is_traced_and_scored(tmp_path: Path) -> None:
         ),
     )
     model = ScriptedModel(
+        counter=[0],
         script=[
             [{"name": "driver_tree", "args": {"node": "revenue"}}],
             [{"name": "sql", "args": {"query": "SELECT SUM(net_amount) FROM fct_sales"}}],
             [{"name": "submit", "args": {"verdict": "none", "explanation": "Within noise."}}],
-        ]
+        ],
     )
     episode = asyncio.run(
         run_episode(
@@ -163,3 +173,28 @@ def test_tools_convert_to_openai_schemas(tmp_path: Path) -> None:
     submit = schemas[-1]["function"]["parameters"]
     assert "verdict" in submit["properties"]
     ctx.close()
+
+
+def test_parallel_tool_calls_share_the_connection(tmp_path: Path) -> None:
+    query = {"name": "sql", "args": {"query": "SELECT SUM(net_amount) FROM fct_sales"}}
+    model = ScriptedModel(
+        script=[
+            [query, query, {"name": "list_tables", "args": {}}],
+            [{"name": "submit", "args": {"verdict": "none"}}],
+        ]
+    )
+    episode = asyncio.run(run_episode(_task_dir(tmp_path), "t", "q", HarnessConfig(), model=model))
+    calls = [c for turn in episode.turns for c in turn.tool_calls]
+    assert all(c.error is None for c in calls), [c.error for c in calls]
+
+
+def test_budget_exhaustion_forces_a_final_answer(tmp_path: Path) -> None:
+    model = ScriptedModel(
+        counter=[0],
+        script=[[{"name": "list_tables", "args": {}}]],
+        final=[{"name": "submit", "args": {"verdict": "none"}}],
+    )
+    episode = asyncio.run(
+        run_episode(_task_dir(tmp_path), "t", "q", HarnessConfig(tool_budget=3), model=model)
+    )
+    assert episode.answer is not None and episode.answer.verdict is Verdict.NONE

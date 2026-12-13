@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -27,6 +28,8 @@ class TaskContext:
 
     def __post_init__(self) -> None:
         self.con = duckdb.connect(str(self.warehouse), read_only=True)
+        # The agent may issue parallel tool calls; one DuckDB connection serves one at a time.
+        self.lock = threading.Lock()
 
     @classmethod
     def from_task_dir(cls, task_dir: Path, config: HarnessConfig | None = None) -> TaskContext:

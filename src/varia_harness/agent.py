@@ -16,7 +16,8 @@ tools, find the single main cause, then call `submit` exactly once.
 
 How the data is organised:
 - `fct_sales` holds the order lines of the month (quantity, net_amount), `fct_budget` the budget
-  per segment (budget_quantity, budget_amount); dimension tables map ids to names.
+  per segment (budget_quantity, budget_amount); dimension tables map ids to names. Both fact
+  tables only contain the month under review, so no date filter is needed.
 - `raw_sales` is the source extract that `fct_sales` is built from (see the `lineage` tool).
 - The driver graph (`driver_tree`) decomposes revenue into segments, then volume x price.
 
@@ -45,3 +46,9 @@ def build_agent(config: HarnessConfig, tools: list[Any], model: BaseChatModel | 
     """LangChain's agent (a LangGraph graph under the hood). Swap for a custom StateGraph when a
     verify-before-submit node is needed."""
     return create_agent(model or build_model(config), tools, system_prompt=SYSTEM_PROMPT)
+
+
+FORCE_SUBMIT = (
+    "You have no tool calls left. Call `submit` now with your best answer, based on what you "
+    "have seen so far."
+)

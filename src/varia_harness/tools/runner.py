@@ -19,6 +19,13 @@ from varia_harness.tools.context import TaskContext
 def run_tool(
     ctx: TaskContext, name: ToolName, fn: Callable[..., str], arguments: dict[str, Any]
 ) -> str:
+    with ctx.lock:
+        return _run_tool(ctx, name, fn, arguments)
+
+
+def _run_tool(
+    ctx: TaskContext, name: ToolName, fn: Callable[..., str], arguments: dict[str, Any]
+) -> str:
     ctx.n_calls += 1
     before = set(ctx.consulted)
     started = time.perf_counter()
@@ -26,7 +33,7 @@ def run_tool(
     error: str | None = None
     if ctx.answer is not None:
         output = "The answer was already submitted. Stop."
-    elif ctx.n_calls > ctx.config.tool_budget:
+    elif ctx.n_calls > ctx.config.tool_budget and name is not ToolName.SUBMIT:
         output = "Tool budget exhausted: call submit now with your best answer."
     else:
         try:
