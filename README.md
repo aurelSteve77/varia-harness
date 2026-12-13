@@ -50,7 +50,7 @@ Working on `varia-common` at the same time? Keep both clones side by side and ru
 
 ```bash
 # terminal 1: vLLM serving Qwen with tool calling enabled
-vllm serve Qwen/Qwen3-1.7B --enable-auto-tool-choice --tool-call-parser hermes --port 8000
+vllm serve Qwen/Qwen3.5-2B --enable-auto-tool-choice --tool-call-parser hermes --port 8000
 # terminal 2: token proxy
 VARIA_UPSTREAM=http://localhost:8000/v1 uv run varia-harness proxy --port 8001
 # terminal 3: one episode

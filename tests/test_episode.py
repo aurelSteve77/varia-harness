@@ -148,3 +148,18 @@ def test_parse_nested_json_parameter() -> None:
     _, calls = parse_completion(text)
     args = json.loads(calls[0]["function"]["arguments"])
     assert args["cause"]["segment"] == {"region": "South"}
+
+
+def test_tools_convert_to_openai_schemas(tmp_path: Path) -> None:
+    from langchain_core.utils.function_calling import convert_to_openai_tool
+
+    from varia_harness.tools.context import TaskContext
+    from varia_harness.tools.langchain_tools import build_tools
+
+    ctx = TaskContext.from_task_dir(_task_dir(tmp_path))
+    schemas = [convert_to_openai_tool(t) for t in build_tools(ctx)]
+    names = [s["function"]["name"] for s in schemas]
+    assert names == ["list_tables", "describe_table", "sql", "driver_tree", "lineage", "submit"]
+    submit = schemas[-1]["function"]["parameters"]
+    assert "verdict" in submit["properties"]
+    ctx.close()

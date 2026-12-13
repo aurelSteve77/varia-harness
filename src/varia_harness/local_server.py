@@ -77,13 +77,30 @@ def to_template_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]
 def create_app(model_name: str) -> Any:
     import torch
     from fastapi import FastAPI
-    from transformers import AutoModelForImageTextToText, AutoTokenizer
+    from transformers import (
+        AutoConfig,
+        AutoModelForCausalLM,
+        AutoModelForImageTextToText,
+        AutoTokenizer,
+    )
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     dtype = torch.float16 if device == "cuda" else torch.bfloat16
     tokenizer = AutoTokenizer.from_pretrained(model_name)
-    model = AutoModelForImageTextToText.from_pretrained(model_name, dtype=dtype).to(device)
+    # Qwen3.5 checkpoints are image-text-to-text models; Qwen3 and others are plain causal LMs.
+    multimodal = any(
+        a.endswith("ForConditionalGeneration")
+        for a in AutoConfig.from_pretrained(model_name).architectures or []
+    )
+    loader = AutoModelForImageTextToText if multimodal else AutoModelForCausalLM
+    model = loader.from_pretrained(model_name, dtype=dtype).to(device)
     model.eval()
+    # Stop at the end of the assistant turn, not only at the end-of-text token.
+    stop_ids = [
+        i
+        for i in {tokenizer.convert_tokens_to_ids("<|im_end|>"), tokenizer.eos_token_id}
+        if isinstance(i, int) and i >= 0
+    ]
     app = FastAPI(title=f"varia local server ({model_name})")
 
     @app.get("/v1/models")
@@ -110,6 +127,8 @@ def create_app(model_name: str) -> Any:
                 do_sample=temperature > 0,
                 temperature=temperature if temperature > 0 else None,
                 top_p=0.95 if temperature > 0 else None,
+                eos_token_id=stop_ids,
+                pad_token_id=tokenizer.pad_token_id or stop_ids[0],
             )
         new_tokens = output[0, prompt["input_ids"].shape[1] :]
         text = tokenizer.decode(new_tokens, skip_special_tokens=True)

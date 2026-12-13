@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 
 class HarnessConfig(BaseModel):
-    model: str = "Qwen/Qwen3-1.7B"
+    model: str = "Qwen/Qwen3.5-2B"
     base_url: str = Field("http://localhost:8001/v1", description="Token proxy or vLLM server.")
     api_key: str = "EMPTY"
     temperature: float = 0.8

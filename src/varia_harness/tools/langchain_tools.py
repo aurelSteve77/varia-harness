@@ -19,6 +19,10 @@ from varia_harness.tools.context import TaskContext
 from varia_harness.tools.runner import run_tool
 
 
+class NoArgs(BaseModel):
+    """Tool without arguments."""
+
+
 class TableArgs(BaseModel):
     table: str = Field(description="Table name, as listed by list_tables.")
 
@@ -63,7 +67,7 @@ def build_tools(ctx: TaskContext) -> list[BaseTool]:
             func=call,
             name=name.value,
             description=description,
-            args_schema=args or BaseModel,
+            args_schema=args or NoArgs,
             # submit ends the episode: the agent loop stops right after it.
             return_direct=name is ToolName.SUBMIT,
         )
