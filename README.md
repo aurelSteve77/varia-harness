@@ -48,18 +48,31 @@ Working on `varia-common` at the same time? Keep both clones side by side and ru
 
 ## Usage
 
+Without a GPU server, `serve-local` runs a Qwen model with transformers (CPU, or a small GPU such
+as a 4 GB laptop card) behind the same OpenAI API:
+
+```bash
+uv sync --extra local
+uv run varia-harness serve-local --model Qwen/Qwen3.5-2B --port 8000
+uv run varia-harness run --bench ../varia-env/bench/olist/dev.jsonl \
+    --task-id olist-201808-000000 --base-url http://127.0.0.1:8000/v1
+```
+
+With vLLM (training, HF Jobs):
+
 ```bash
 # terminal 1: vLLM serving Qwen with tool calling enabled
-vllm serve Qwen/Qwen3.5-2B --enable-auto-tool-choice --tool-call-parser hermes --port 8000
+vllm serve Qwen/Qwen3.5-2B --enable-auto-tool-choice --tool-call-parser qwen3_coder --port 8000
 # terminal 2: token proxy
 VARIA_UPSTREAM=http://localhost:8000/v1 uv run varia-harness proxy --port 8001
 # terminal 3: one episode
-uv run varia-harness run --task-dir bench/olist-00000007 --question "Revenue is 7% below budget..." 
+uv run varia-harness run --bench bench/olist/dev.jsonl --task-id olist-201808-000000
 ```
 
 ## Status
 
-Scaffold. Phase 0 (minimal agent), phase 3 (proxy for RL).
+Scaffold. Phase 0 done: complete scored episodes, in-process tools (default) and MCP server sharing one
+`run_tool` wrapper, local server tested with Qwen3.5-2B on CPU. Phase 3: token proxy for RL.
 
 ## Development
 
