@@ -21,6 +21,9 @@ dependencies = [
     "typer>=0.15",
 ]
 
+[project.optional-dependencies]
+local = ["torch>=2.7", "transformers>=5.0", "accelerate>=1.6"]
+
 [project.scripts]
 varia-harness = "varia_harness.cli:app"
 

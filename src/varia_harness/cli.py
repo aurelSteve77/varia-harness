@@ -6,10 +6,14 @@ import asyncio
 from pathlib import Path
 
 import typer
+from varia_common.io import read_jsonl
+from varia_common.task import TaskRecord
 
 from varia_harness.config import HarnessConfig
 
-app = typer.Typer(help="Run the Varia agent, its MCP tool server and the token proxy.")
+app = typer.Typer(
+    help="Run the Varia agent, its MCP tool server, the token proxy and a local model."
+)
 
 
 @app.command("serve-tools")
@@ -22,16 +26,21 @@ def serve_tools(task_dir: Path = typer.Option(..., exists=True, file_okay=False)
 
 @app.command()
 def run(
-    task_dir: Path = typer.Option(..., exists=True, file_okay=False),
-    question: str = typer.Option(...),
-    model: str = typer.Option("Qwen/Qwen3-1.7B"),
+    bench: Path = typer.Option(..., exists=True, help="varia-bench JSONL split."),
+    task_id: str = typer.Option(..., help="Task to run."),
+    model: str = typer.Option("Qwen/Qwen3.5-2B"),
     base_url: str = typer.Option("http://localhost:8001/v1"),
+    tool_budget: int = typer.Option(30),
 ) -> None:
-    """Run one episode and print the trace as JSON."""
+    """Run one episode and print the scored trace as JSON."""
     from varia_harness.episode import run_episode
 
-    config = HarnessConfig(model=model, base_url=base_url)
-    episode = asyncio.run(run_episode(task_dir, task_dir.name, question, config))
+    record = next(r for r in read_jsonl(bench, TaskRecord) if r.spec.task_id == task_id)
+    config = HarnessConfig(model=model, base_url=base_url, tool_budget=tool_budget)
+    task_dir = bench.parent / Path(record.warehouse_path).parent
+    episode = asyncio.run(
+        run_episode(task_dir, task_id, record.spec.question, config, gold=record.gold)
+    )
     typer.echo(episode.model_dump_json(indent=2))
 
 
@@ -41,6 +50,23 @@ def proxy(host: str = "127.0.0.1", port: int = 8001) -> None:
     import uvicorn
 
     uvicorn.run("varia_harness.proxy.app:app", host=host, port=port)
+
+
+@app.command("serve-local")
+def serve_local(
+    model: str = typer.Option("Qwen/Qwen3.5-2B"),
+    host: str = "127.0.0.1",
+    port: int = 8000,
+) -> None:
+    """Serve a model with transformers behind an OpenAI-compatible API (CPU or small GPU).
+
+    For development without vLLM, e.g. on a laptop GPU. Needs the ``local`` extra.
+    """
+    import uvicorn
+
+    from varia_harness.local_server import create_app
+
+    uvicorn.run(create_app(model), host=host, port=port)
 
 
 if __name__ == "__main__":

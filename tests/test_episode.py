@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import duckdb
+from langchain_core.callbacks import CallbackManagerForLLMRun
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from varia_common.graphs import (
+    Column,
+    DriverGraph,
+    DriverNode,
+    DriverOp,
+    LineageGraph,
+    LineageNode,
+    SchemaGraph,
+    Table,
+    TableKind,
+    TaskGraphs,
+)
+from varia_common.task import EvidenceKind, EvidenceRef, GoldAnswer, GoldCause
+from varia_common.taxonomy import CauseType, Verdict
+
+from varia_harness.config import HarnessConfig
+from varia_harness.episode import run_episode
+from varia_harness.local_server import parse_completion
+
+
+class ScriptedModel(BaseChatModel):
+    """Replays a fixed list of tool calls, one per turn."""
+
+    script: list[list[dict[str, Any]]]
+    step: int = 0
+
+    @property
+    def _llm_type(self) -> str:
+        return "scripted"
+
+    def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> ScriptedModel:
+        return self
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        calls = self.script[min(self.step, len(self.script) - 1)]
+        self.step += 1
+        message = AIMessage(
+            content="",
+            tool_calls=[
+                {"name": c["name"], "args": c["args"], "id": f"c{self.step}-{i}"}
+                for i, c in enumerate(calls)
+            ],
+        )
+        return ChatResult(generations=[ChatGeneration(message=message)])
+
+
+def _task_dir(tmp_path: Path) -> Path:
+    with duckdb.connect(str(tmp_path / "warehouse.duckdb")) as con:
+        con.execute("CREATE TABLE fct_sales AS SELECT 'South' AS region, 100.0 AS net_amount")
+    graphs = TaskGraphs(
+        drivers=DriverGraph(
+            kpi="revenue",
+            root="revenue",
+            nodes=(
+                DriverNode(id="revenue", label="Revenue", op=DriverOp.SUM, children=("price",)),
+                DriverNode(id="price", label="Price", op=DriverOp.LEAF),
+            ),
+        ),
+        schema_=SchemaGraph(
+            tables=(
+                Table(
+                    name="fct_sales",
+                    kind=TableKind.FACT,
+                    columns=(
+                        Column(name="region", dtype="VARCHAR"),
+                        Column(name="net_amount", dtype="DOUBLE"),
+                    ),
+                ),
+            )
+        ),
+        lineage=LineageGraph(nodes=(LineageNode(id="raw_sales"),)),
+    )
+    (tmp_path / "graphs.json").write_text(graphs.model_dump_json(by_alias=True))
+    return tmp_path
+
+
+def test_scripted_episode_is_traced_and_scored(tmp_path: Path) -> None:
+    gold = GoldAnswer(
+        task_id="t",
+        verdict=Verdict.NONE,
+        causes=(GoldCause(cause_type=CauseType.NO_ANOMALY, driver_node=None, impact=0.0),),
+        evidence_path=(
+            EvidenceRef(kind=EvidenceKind.COLUMN, ref="fct_sales.net_amount"),
+            EvidenceRef(kind=EvidenceKind.DRIVER, ref="revenue"),
+        ),
+    )
+    model = ScriptedModel(
+        script=[
+            [{"name": "driver_tree", "args": {"node": "revenue"}}],
+            [{"name": "sql", "args": {"query": "SELECT SUM(net_amount) FROM fct_sales"}}],
+            [{"name": "submit", "args": {"verdict": "none", "explanation": "Within noise."}}],
+        ]
+    )
+    episode = asyncio.run(
+        run_episode(
+            _task_dir(tmp_path),
+            "t",
+            "Revenue is 0.3% below budget.",
+            HarnessConfig(),
+            gold=gold,
+            model=model,
+        )
+    )
+    calls = [c for turn in episode.turns for c in turn.tool_calls]
+    assert [c.name.value for c in calls] == ["driver_tree", "sql", "submit"]
+    assert "100.0" in calls[1].output
+    assert episode.answer is not None and episode.answer.verdict is Verdict.NONE
+    assert episode.reward is not None
+    assert episode.reward.cause == 1.0 and episode.reward.evidence == 1.0
+
+
+def test_parse_qwen_xml_tool_call() -> None:
+    text = (
+        "Let me look.\n<tool_call>\n<function=sql>\n<parameter=query>\nSELECT 1\n</parameter>\n"
+        "</function>\n</tool_call>"
+    )
+    content, calls = parse_completion(text)
+    assert content == "Let me look."
+    assert calls[0]["function"]["name"] == "sql"
+    assert json.loads(calls[0]["function"]["arguments"]) == {"query": "SELECT 1"}
+
+
+def test_parse_nested_json_parameter() -> None:
+    text = (
+        "<tool_call>\n<function=submit>\n<parameter=verdict>\nbusiness\n</parameter>\n"
+        '<parameter=cause>\n{"node": "price", "segment": {"region": "South"}}\n</parameter>\n'
+        "</function>\n</tool_call>"
+    )
+    _, calls = parse_completion(text)
+    args = json.loads(calls[0]["function"]["arguments"])
+    assert args["cause"]["segment"] == {"region": "South"}

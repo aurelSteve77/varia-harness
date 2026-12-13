@@ -40,9 +40,13 @@ def describe_table(ctx: TaskContext, table: str) -> str:
 def sql(ctx: TaskContext, query: str) -> str:
     """Run a read-only query; at most ``max_rows`` rows are returned."""
     check_sql(query)
+    lowered = query.lower()
     for table in ctx.graphs.schema_.tables:
+        if table.name.lower() not in lowered:
+            continue
+        ctx.consulted.add(EvidenceRef(kind=EvidenceKind.TABLE, ref=table.name))
         for column in table.columns:
-            if column.name in query and table.name in query:
+            if column.name.lower() in lowered:
                 ctx.consulted.add(
                     EvidenceRef(kind=EvidenceKind.COLUMN, ref=f"{table.name}.{column.name}")
                 )
@@ -80,7 +84,7 @@ def lineage(ctx: TaskContext, node: str) -> str:
 def submit(ctx: TaskContext, answer: dict[str, object]) -> str:
     """Validate and store the final answer. Ends the episode."""
     ctx.answer = AgentAnswer.model_validate(answer)
-    return "Answer recorded."
+    return "Answer recorded. The episode is over."
 
 
 # TODO: search_schema (calls varia-linker), python (sandboxed pandas on the last result),

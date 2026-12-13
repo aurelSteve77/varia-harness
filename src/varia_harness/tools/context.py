@@ -1,4 +1,4 @@
-"""Per-episode state shared by the tools: warehouse connection, graphs, consulted evidence."""
+"""Per-episode state shared by the tools: warehouse connection, graphs, evidence, call log."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from pathlib import Path
 
 import duckdb
 from varia_common.answer import AgentAnswer
+from varia_common.episode import ToolCall
 from varia_common.graphs import TaskGraphs
 from varia_common.task import EvidenceRef
 
@@ -19,8 +20,10 @@ class TaskContext:
     graphs: TaskGraphs
     config: HarnessConfig = field(default_factory=HarnessConfig)
     consulted: set[EvidenceRef] = field(default_factory=set)
+    calls: list[ToolCall] = field(default_factory=list)
     n_calls: int = 0
     answer: AgentAnswer | None = None
+    format_error: str | None = None
 
     def __post_init__(self) -> None:
         self.con = duckdb.connect(str(self.warehouse), read_only=True)

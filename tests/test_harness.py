@@ -57,7 +57,7 @@ def ctx(tmp_path: Path) -> TaskContext:
                 DriverNode(id="price", label="Price", op=DriverOp.LEAF),
             ),
         ),
-        schema=SchemaGraph(
+        schema_=SchemaGraph(
             tables=(
                 Table(
                     name="fct_sales",
