@@ -1,0 +1,63 @@
+[project]
+name = "varia-harness"
+version = "0.1.0"
+description = "LangGraph agent harness, MCP tool server and token-logging proxy for Varia."
+readme = "README.md"
+requires-python = ">=3.14"
+license = "MIT"
+authors = [{ name = "Steve Aurel" }]
+dependencies = [
+    "varia-common",
+    "langchain>=1.0",
+    "langgraph>=1.0",
+    "langchain-openai>=1.0",
+    "langchain-mcp-adapters>=0.3",
+    "mcp>=2.0",
+    "duckdb>=1.2",
+    "polars>=1.20",
+    "fastapi>=0.115",
+    "uvicorn>=0.34",
+    "httpx>=0.28",
+    "typer>=0.15",
+]
+
+[project.scripts]
+varia-harness = "varia_harness.cli:app"
+
+[project.urls]
+Repository = "https://github.com/aurelSteve77/varia-harness"
+Specification = "https://github.com/aurelSteve77/varia-common/blob/main/docs/SPEC.md"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.11",
+    "mypy>=1.15",
+]
+
+[build-system]
+requires = ["uv_build>=0.9,<1.0"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+varia-common = { git = "https://github.com/aurelSteve77/varia-common", branch = "main" }
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "N"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["typer.Argument", "typer.Option"]
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+ignore_missing_imports = true
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
