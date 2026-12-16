@@ -21,11 +21,17 @@ How the data is organised:
 - `raw_sales` is the source extract that `fct_sales` is built from (see the `lineage` tool).
 - The driver graph (`driver_tree`) decomposes revenue into segments, then volume x price.
 
+The main cause is the one that explains the revenue variance. Segments can also move in ways
+that offset each other (one up, another down) and leave the totals unchanged: they are normal
+business, not the cause. Check that a lead shows in the totals before naming it.
+
 Possible verdicts:
-- "business": a real price or volume change in one segment. cause.node is "price" or "volume".
+- "business": a real price or volume change in one segment that drives the variance.
+  cause.node is "price" or "volume".
 - "data": a pipeline problem (duplicated rows, wrong unit...). cause.node is the lineage node
   where it happens ("raw_sales" or "fct_sales").
-- "none": no segment deviates beyond normal noise. cause is null.
+- "none": the variance stays within normal noise, in total and per dimension member (e.g. per
+  region, per category). cause is null.
 The segment is a dict of dimension name -> value, e.g. {"region": "South", "category": "toys"}.
 Give the signed impact on revenue and the evidence you used. Be efficient: tool calls are limited.
 """
