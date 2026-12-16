@@ -7,8 +7,8 @@ the method of an FP&A analyst:
 2. if the pipeline is broken, locate the segment and measure the artefact;
 3. otherwise roll the variance up per dimension (per region, per category): moves between
    segments that offset each other vanish there, a real cause does not;
-4. drill into the cell where the leading roll-ups cross and split its variance into price and
-   volume effects.
+4. drill into the cell where the leading roll-ups cross, split its variance into price and
+   volume effects, and keep it only if it clears the noise floor and its totals follow it.
 
 Every step goes through ``run_tool``, so the trace holds genuine outputs, consulted evidence and
 budget use, and is scored like any agent's. It serves as a reference trajectory in the viewer
@@ -38,7 +38,12 @@ from varia_harness.tools.runner import run_tool
 
 ANALYST_MODEL = "scripted-analyst"
 NOISE_SHARE = 0.01
-"""Roll-up variances below this share of the budget are treated as noise."""
+"""A cell whose price and volume effects both stay below this share of the total budget is
+noise (the generator's own identifiability floor). Roll-ups only locate the cell: a whole
+region can drift by more than 1% of the budget through budget noise alone."""
+ROLLUP_SHARE = 0.5
+"""A real cause shows in its totals: each leading roll-up must carry at least this share of the
+cell's variance, with the same sign. Offsetting distractors light up a cell, not its totals."""
 
 
 @dataclass(frozen=True)
@@ -238,7 +243,7 @@ def _unit_change(s: _Session, dims: list[Dimension], joins: str) -> tuple[dict[s
 def _drill_down(s: _Session, dims: list[Dimension], joins: str) -> tuple[dict[str, Any], str]:
     budget_total = 0.0
     leaders: dict[str, str] = {}
-    largest = 0.0
+    rollups: dict[str, float] = {}
     for d in dims:
         rows = s.sql(
             f"The pipeline is clean. Roll the variance up per {d.name}: offsetting moves between "
@@ -250,28 +255,17 @@ def _drill_down(s: _Session, dims: list[Dimension], joins: str) -> tuple[dict[st
                 SELECT {d.name}_name, actual, budget, actual - budget AS variance
                 FROM a JOIN b USING ({d.name}_name) ORDER BY ABS(actual - budget) DESC""",
         )
-        if not rows:
-            continue
-        budget_total = sum(_num(r.get("budget")) for r in rows)
-        leaders[d.name] = rows[0][f"{d.name}_name"]
-        largest = max(largest, abs(_num(rows[0].get("variance"))))
-    if not leaders or largest < NOISE_SHARE * budget_total:
-        return (
-            {
-                "verdict": "none",
-                "cause": None,
-                "evidence": ["fct_sales.net_amount", "fct_budget.budget_amount", "dag:revenue"],
-                "explanation": "No region or category total moves by 1% of budget or more: the "
-                "variance is noise; segment moves offset each other.",
-            },
-            f"Largest roll-up variance is {largest:,.0f}, under 1% of the budget "
-            f"({budget_total:,.0f}): nothing to explain.",
-        )
+        if rows:
+            budget_total = sum(_num(r.get("budget")) for r in rows)
+            leaders[d.name] = rows[0][f"{d.name}_name"]
+            rollups[d.name] = _num(rows[0].get("variance"))
+    if len(leaders) < len(dims):
+        return _no_anomaly("The roll-ups returned nothing to drill into.")
     segment = {d.name: leaders[d.name] for d in dims}
+    label = "/".join(segment.values())
     where = " AND ".join(f"{d.name}_name = {_quote(segment[d.name])}" for d in dims)
     leaf = s.sql(
-        f"The leading totals cross at {'/'.join(segment.values())}. Split that cell into price "
-        "and volume effects.",
+        f"The leading totals cross at {label}. Split that cell into price and volume effects.",
         f"""WITH a AS (SELECT SUM(quantity) AS q, SUM(net_amount) AS amt
                        FROM fct_sales {joins} WHERE {where}),
                  b AS (SELECT SUM(budget_quantity) AS bq, SUM(budget_amount) AS bamt
@@ -281,16 +275,33 @@ def _drill_down(s: _Session, dims: list[Dimension], joins: str) -> tuple[dict[st
     )
     cell = leaf[0] if leaf else {}
     price, volume = _num(cell.get("price_effect")), _num(cell.get("volume_effect"))
+    variance = _num(cell.get("variance"))
+    floor = NOISE_SHARE * budget_total
+    if max(abs(price), abs(volume)) < floor:
+        return _no_anomaly(
+            f"The cell where the leading totals cross, {label}, moves by less than 1% of the "
+            f"budget ({price:,.0f} price, {volume:,.0f} volume vs {floor:,.0f}): budget noise."
+        )
+    hidden = [
+        dim
+        for dim, total in rollups.items()
+        if total * variance <= 0 or abs(total) < ROLLUP_SHARE * abs(variance)
+    ]
+    if hidden:
+        return _no_anomaly(
+            f"{label} moves by {variance:,.0f}, but its {' and '.join(hidden)} total"
+            f"{'s do' if len(hidden) > 1 else ' does'} not follow: moves that offset each other "
+            "inside the roll-ups, not a cause."
+        )
     node = "price" if abs(price) >= abs(volume) else "volume"
-    driver = f"{node}/{'/'.join(segment.values())}"
+    driver = f"{node}/{label}"
     s.call(
         ToolName.DRIVER_TREE,
         core.driver_tree,
-        f"The {node} effect dominates ({price:,.0f} price vs {volume:,.0f} volume). "
-        f"Confirm the driver node.",
+        f"{label} carries the move and its totals follow; the {node} effect dominates "
+        f"({price:,.0f} price vs {volume:,.0f} volume). Confirm the driver node.",
         node=driver,
     )
-    impact = _num(cell.get("variance"))
     columns = (
         ["fct_sales.net_amount", "fct_sales.quantity", "fct_budget.budget_amount"]
         if node == "price"
@@ -300,10 +311,23 @@ def _drill_down(s: _Session, dims: list[Dimension], joins: str) -> tuple[dict[st
         {
             "verdict": "business",
             "cause": {"node": node, "segment": segment},
-            "impact_eur": round(impact, 2),
+            "impact_eur": round(variance, 2),
             "evidence": [*columns, f"dag:{driver}"],
-            "explanation": f"A {node} change in {'/'.join(segment.values())} drives the "
-            f"variance ({impact:,.0f}); it leads both the {' and '.join(segment)} roll-ups.",
+            "explanation": f"A {node} change in {label} drives the variance ({variance:,.0f}); "
+            "it leads every roll-up and shows in the cell.",
         },
-        f"{'/'.join(segment.values())} leads every roll-up and its {node} effect dominates.",
+        f"{label}: the move is real (its totals follow) and {node} explains it.",
+    )
+
+
+def _no_anomaly(why: str) -> tuple[dict[str, Any], str]:
+    return (
+        {
+            "verdict": "none",
+            "cause": None,
+            "evidence": ["fct_sales.net_amount", "fct_budget.budget_amount", "dag:revenue"],
+            "explanation": "No segment's price or volume effect reaches 1% of budget: the "
+            "variance is budget noise, not a cause to explain.",
+        },
+        why,
     )
