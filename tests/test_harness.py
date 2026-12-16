@@ -87,3 +87,15 @@ def test_submit_validates_answer(ctx: TaskContext) -> None:
     assert ctx.answer is not None and ctx.answer.verdict is Verdict.NONE
     with pytest.raises(ValueError):
         core.submit(ctx, {"verdict": "business"})
+
+
+def test_identical_repeated_call_is_flagged(ctx: TaskContext) -> None:
+    from varia_common.episode import ToolName
+
+    from varia_harness.tools import core
+    from varia_harness.tools.runner import run_tool
+
+    first = run_tool(ctx, ToolName.LIST_TABLES, core.list_tables, {})
+    second = run_tool(ctx, ToolName.LIST_TABLES, core.list_tables, {})
+    assert not first.startswith("NOTE")
+    assert second.startswith("NOTE: this is the same call as step 1")

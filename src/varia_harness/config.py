@@ -10,6 +10,17 @@ class HarnessConfig(BaseModel):
     base_url: str = Field("http://localhost:8001/v1", description="Token proxy or vLLM server.")
     api_key: str = "EMPTY"
     temperature: float = 0.8
+    reasoning_effort: str | None = Field(
+        None,
+        description="Sent to the server when set, e.g. 'none' to turn Qwen3 thinking off on "
+        "Ollama (with thinking on, Qwen3-0.6B tends to reason and then call no tool).",
+    )
+    max_nudges: int = Field(
+        2,
+        ge=0,
+        description="Reminders to call submit when the agent stops without answering, before "
+        "the forced final answer.",
+    )
     tool_budget: int = 30
     max_rows: int = 50
     sql_timeout_s: float = 10.0

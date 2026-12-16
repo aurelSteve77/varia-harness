@@ -211,3 +211,72 @@ def test_parse_json_tool_call() -> None:
     text = '<tool_call>\n{"name": "lineage", "arguments": {"node": "fct_sales"}}\n</tool_call>'
     _, calls = parse_completion(text)
     assert calls[0]["function"]["name"] == "lineage"
+
+
+def test_invalid_arguments_are_logged_and_paired_with_their_turn(tmp_path: Path) -> None:
+    """A submit rejected by the schema is traced, counts as a call and the agent can retry."""
+    model = ScriptedModel(
+        counter=[0],
+        script=[
+            [{"name": "submit", "args": {"verdict": "business", "cause": {"segment": {}}}}],
+            [{"name": "list_tables", "args": {}}],
+            [{"name": "submit", "args": {"verdict": "none"}}],
+        ],
+    )
+    episode = asyncio.run(run_episode(_task_dir(tmp_path), "t", "q", HarnessConfig(), model=model))
+    per_turn = [[c.name.value for c in t.tool_calls] for t in episode.turns]
+    assert per_turn == [["submit"], ["list_tables"], ["submit"]]
+    first = episode.turns[0].tool_calls[0]
+    assert first.error is not None and first.output.startswith("INVALID arguments")
+    assert episode.answer is not None and episode.answer.verdict is Verdict.NONE
+
+
+def test_agent_is_reminded_to_submit_after_a_prose_reply(tmp_path: Path) -> None:
+    model = ScriptedModel(
+        counter=[0], script=[[], [{"name": "submit", "args": {"verdict": "none"}}]]
+    )
+    episode = asyncio.run(run_episode(_task_dir(tmp_path), "t", "q", HarnessConfig(), model=model))
+    assert [len(t.tool_calls) for t in episode.turns] == [0, 1]
+    assert episode.answer is not None
+
+
+class ProseModel(ScriptedModel):
+    """Never calls a tool, even when only submit is bound, like a server ignoring tool_choice;
+    answers through structured output."""
+
+    def with_structured_output(self, schema: Any, **kwargs: Any) -> Any:
+        from langchain_core.runnables import RunnableLambda
+
+        return RunnableLambda(lambda _: schema(verdict="none", explanation="Within noise."))
+
+
+def test_forced_answer_falls_back_to_structured_output(tmp_path: Path) -> None:
+    model = ProseModel(counter=[0], script=[[]], final=[])
+    config = HarnessConfig(max_nudges=1)
+    episode = asyncio.run(run_episode(_task_dir(tmp_path), "t", "q", config, model=model))
+    assert episode.answer is not None and episode.answer.verdict is Verdict.NONE
+    assert episode.turns[-1].tool_calls[0].name.value == "submit"
+
+
+def test_reasoning_is_kept_as_think_block() -> None:
+    from varia_harness.agent import ReasoningChatOpenAI
+    from varia_harness.episode import assistant_text
+
+    chat = ReasoningChatOpenAI(model="m", base_url="http://localhost:1/v1", api_key="x")
+    response = {
+        "id": "r",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "m",
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": "Done.", "reasoning": "Check totals."},
+            }
+        ],
+    }
+    message = chat._create_chat_result(response).generations[0].message
+    assert message.additional_kwargs["reasoning_content"] == "Check totals."
+    assert assistant_text(message) == "<think>\nCheck totals.\n</think>\n\nDone."
+    assert assistant_text(AIMessage(content="Plain.")) == "Plain."
