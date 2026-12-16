@@ -17,6 +17,13 @@ The same harness runs during training, evaluation and the demo: this is the core
   `lineage`, `submit`; `search_schema`, `python` and `decompose` to come). Each tool records which
   objects it inspected, for the evidence-coverage reward.
 - **Safety**: read-only DuckDB, one SELECT per call, forbidden keywords, tool budget.
+- **Small-model guards**: schema-invalid calls are logged and budgeted, identical repeated calls
+  are flagged, a reply in plain text gets a reminder to call `submit` (`max_nudges`), then a forced
+  final answer (`tool_choice`, or JSON-schema structured output where the server ignores it).
+  Server-side reasoning is kept as a `<think>` block in the trace.
+- **Scripted analyst** (`analyst.py`): a deterministic drill-down strategy run through the same
+  tools, seeing only their outputs: pipeline check, roll-ups per dimension, then the cell where the
+  leading totals cross. A reference trajectory that solves level 2 tasks (offsetting distractors).
 - **Token proxy**: sits between `ChatOpenAI` and vLLM and logs exact token ids and logprobs, so the
   RL trainer learns on what the model really generated.
 
@@ -29,6 +36,7 @@ src/varia_harness/
 ├── tools/           # tool implementations and per-episode context
 ├── safety.py        # SQL guard
 ├── episode.py       # run one episode -> varia_common.Episode
+├── analyst.py       # scripted drill-down analyst (no model, real tools)
 ├── proxy/app.py     # OpenAI-compatible token proxy (FastAPI)
 └── cli.py           # varia-harness serve-tools | run | proxy
 ```
@@ -56,6 +64,17 @@ uv sync --extra local
 uv run varia-harness serve-local --model Qwen/Qwen3.5-2B --port 8000
 uv run varia-harness run --bench ../varia-env/bench/olist/dev.jsonl \
     --task-id olist-201808-000000 --base-url http://127.0.0.1:8000/v1
+```
+
+With [Ollama](https://ollama.com) and a tiny model (fast on a 6 GB GPU, ~15 s per episode).
+Qwen3 thinking is on by default in Ollama; `--reasoning-effort none` turns it off. Raise
+Ollama's 4096-token default context, which truncates long episodes silently:
+
+```bash
+OLLAMA_CONTEXT_LENGTH=16384 ollama serve
+ollama pull qwen3:0.6b
+uv run varia-harness run --bench ../data/bench/mixed/dev.jsonl --task-id olist-201806-000070 \
+    --model qwen3:0.6b --base-url http://127.0.0.1:11434/v1 --reasoning-effort none
 ```
 
 With vLLM (training, HF Jobs):
